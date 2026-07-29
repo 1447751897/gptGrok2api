@@ -256,6 +256,9 @@ class XaiSessionSignupRequest(XaiSessionVerifyRequest):
     turnstile_token: str
     action_id: str
     next_router_state_tree: str
+    turnstile_timeout_s: int = Field(180, ge=10, le=900)
+    turnstile_attempt_timeout_s: int = Field(45, ge=15, le=120)
+    turnstile_max_attempts: int = Field(3, ge=1, le=5)
 
 
 class XaiSessionAuthorizeRequest(BaseModel):
@@ -392,11 +395,26 @@ def _xai_http_error(error: Exception) -> HTTPException:
     return HTTPException(500, detail=f"xAI browser flow failed: {type(error).__name__}")
 
 
+def _assert_xai_signup_url(raw: str) -> None:
+    """Validate the fixed xAI browser-flow entrypoint without resolving DNS.
+
+    Clash fake-IP mode resolves public hosts into 198.18.0.0/15, which the generic
+    SSRF guard correctly treats as non-public. This endpoint is not caller-generic:
+    the browser flow itself also enforces an xAI host allowlist, so accept only the
+    canonical HTTPS registration host and keep the generic guard strict elsewhere.
+    """
+    u = urlparse(str(raw or "").strip())
+    if u.scheme != "https" or (u.hostname or "").lower() != "accounts.x.ai":
+        raise HTTPException(400, "signup_url: only https://accounts.x.ai URLs allowed")
+    if u.username or u.password or u.port not in (None, 443):
+        raise HTTPException(400, "signup_url: credentials or non-standard ports are not allowed")
+
+
 @app.post("/xai/session/start", dependencies=[Depends(_bearer)], tags=["solve"])
 async def xai_session_start(req: XaiSessionStartRequest):
     from xai_browser.flow import start_session
 
-    _assert_public_url(req.signup_url, "signup_url")
+    _assert_xai_signup_url(req.signup_url)
     try:
         return await start_session(
             signup_url=req.signup_url,
@@ -442,6 +460,9 @@ async def xai_session_signup(req: XaiSessionSignupRequest):
             turnstile_token=req.turnstile_token,
             action_id=req.action_id,
             next_router_state_tree=req.next_router_state_tree,
+            turnstile_timeout_s=req.turnstile_timeout_s,
+            turnstile_attempt_timeout_s=req.turnstile_attempt_timeout_s,
+            turnstile_max_attempts=req.turnstile_max_attempts,
         )
     except Exception as error:
         raise _xai_http_error(error) from error

@@ -147,6 +147,8 @@ per-request proxy such as `http://127.0.0.1:40080` to
 | `TURNSTILE_PROXY`       | unset   | Proxy URL for Turnstile browser             |
 | `TURNSTILE_GEOIP`       | unset   | `1` = align browser timezone/locale/WebGL to the proxy exit IP (shared by Turnstile + cloudflare + awswaf) |
 | `TURNSTILE_CONCURRENCY` | `0`     | Maximum simultaneous Turnstile browser attempts; `0` disables the shared concurrency gate, and Grok requests can override it dynamically |
+| `XAI_HEADLESS`          | `0`     | `0` = keep the persistent xAI registration browser headed |
+| `XAI_GEOIP`             | inherited | Controls GEOIP alignment for the persistent xAI browser. When both GEOIP variables are unset, proxied xAI sessions enable alignment by default; set `0` to opt out. |
 | `RECAPTCHA_HEADLESS`    | `0`     | `1` = run reCAPTCHA headless                |
 | `RECAPTCHA_PROXY`       | unset   | Proxy URL for reCAPTCHA browser             |
 | `RECAPTCHA_GEOIP`       | unset   | `1` = same geo alignment for the reCAPTCHA browser |

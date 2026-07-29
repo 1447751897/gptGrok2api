@@ -7,18 +7,25 @@ from turnstile import solve
 
 
 class _FakeElement:
-    def __init__(self, box):
+    def __init__(self, box, visible=True):
         self._box = box
+        self._visible = visible
 
     async def bounding_box(self):
         return self._box
+
+    async def is_visible(self):
+        return self._visible
+
+    async def scroll_into_view_if_needed(self):
+        return None
 
 
 class _FakeFrame:
     url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/"
 
-    def __init__(self, box):
-        self._element = _FakeElement(box)
+    def __init__(self, box, visible=True):
+        self._element = _FakeElement(box, visible=visible)
 
     async def frame_element(self):
         return self._element
@@ -163,6 +170,18 @@ class TurnstileWaitTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_ignores_hidden_challenge_frame(self):
         hidden = _FakeFrame({"x": 0, "y": 0, "width": 1, "height": 1})
+        page = _FakePage([], frames=[hidden])
+
+        clicked = await solve._click_visible_turnstile_checkbox(page)
+
+        self.assertFalse(clicked)
+        page.mouse.click.assert_not_awaited()
+
+    async def test_ignores_css_hidden_challenge_frame_with_large_box(self):
+        hidden = _FakeFrame(
+            {"x": 0, "y": 0, "width": 300, "height": 65},
+            visible=False,
+        )
         page = _FakePage([], frames=[hidden])
 
         clicked = await solve._click_visible_turnstile_checkbox(page)

@@ -1117,6 +1117,14 @@ class RegisterServiceGrok2APITest(unittest.TestCase):
                     {"id": "missing-id", "status": "invalid", "error": "本地账号不存在"},
                 ],
             )
+            persisted = store.get_accounts_by_ids([valid["item"]["id"], missing_sso["item"]["id"]])
+            persisted_by_id = {item["id"]: item for item in persisted}
+            self.assertEqual(persisted_by_id[valid["item"]["id"]]["probe"]["status"], "valid")
+            self.assertEqual(
+                persisted_by_id[valid["item"]["id"]]["probe"]["quota"],
+                {"remaining": 4, "total": 10},
+            )
+            self.assertEqual(persisted_by_id[missing_sso["item"]["id"]]["probe"]["status"], "invalid")
             encoded = json.dumps(result, ensure_ascii=False)
             self.assertNotIn("verify-secret", encoded)
             self.assertNotIn("password", encoded)

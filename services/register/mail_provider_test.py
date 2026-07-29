@@ -71,6 +71,27 @@ class CloudflareTempMailProviderTest(unittest.TestCase):
         response.json.return_value = payload
         return response
 
+    def test_defaults_bare_api_base_to_https(self) -> None:
+        session = MagicMock()
+        session.headers = {}
+        entry = {
+            "api_base": "mail.example.test/",
+            "admin_password": "admin-secret",
+            "domain": ["example.test"],
+            "provider_ref": "cloudflare_temp_email:test",
+        }
+        conf = {
+            "request_timeout": 30,
+            "wait_timeout": 30,
+            "wait_interval": 1,
+            "user_agent": "mail-provider-test",
+            "proxy": "direct",
+        }
+        with patch.object(mail_provider, "_create_session", return_value=session):
+            provider = mail_provider.CloudflareTempMailProvider(entry, conf)
+
+        self.assertEqual(provider.api_base, "https://mail.example.test")
+
     def test_loads_detail_before_extracting_grok_code(self) -> None:
         session = MagicMock()
         session.headers = {}

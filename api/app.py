@@ -13,6 +13,7 @@ from api import (
     accounts,
     ai,
     checkout,
+    email_assistant,
     grok,
     grok_admin,
     grok_oauth,
@@ -150,6 +151,7 @@ def create_app() -> FastAPI:
     app.include_router(image_tasks.create_router())
     app.include_router(prompts.create_router())
     app.include_router(register.create_router())
+    app.include_router(email_assistant.create_router())
     app.include_router(icloud_privacy_mail.create_router())
     app.include_router(system.create_router(app_version))
 

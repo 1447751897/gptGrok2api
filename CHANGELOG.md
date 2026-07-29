@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
++ [修复] Grok 同浏览器注册完整继承 Turnstile 总超时、单次超时和最大尝试次数；挑战失败后在原会话内 reset 并重试，不再固定等待 35 秒后终止。
++ [修复] 同浏览器 Turnstile 失败现在记录实际尝试数、点击数、iframe 可见性、响应字段和可识别的 Cloudflare 错误码，并将失败截图写入系统临时目录；注册日志不再提前显示“安全校验完成”。
++ [优化] xAI 代理浏览器默认启用 GEOIP 指纹对齐，可用 `XAI_GEOIP=0` 显式关闭；点击 Turnstile 前会验证 iframe 的真实可见性并滚动到可交互区域。
+
 ## 1.2.1 - 2026-07-27
 
 + [新增] Grok OAuth 定时巡查接入自动恢复队列；检测到 `xAI CLI OAuth account needs reauthorization` 时直接使用账号现有身份重新授权，并在恢复成功后继续模型探测与外部投递。

@@ -2059,6 +2059,7 @@ class RegisterService:
                     results[account_id] = result
 
         ordered_results = [results[account_id] for account_id in ordered_ids if account_id in results]
+        grok_account_store.update_probe_results(ordered_results, probed_at=_now())
         summary = {
             "total": len(ordered_results),
             "valid": sum(1 for item in ordered_results if item.get("status") == "valid"),

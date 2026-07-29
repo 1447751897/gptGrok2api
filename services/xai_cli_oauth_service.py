@@ -1097,9 +1097,13 @@ class XaiCliOAuthService:
     @staticmethod
     def _proxy_for(account: dict[str, Any]) -> str:
         # OAuth records must not expose proxy credentials through their
-        # redacted metadata.  Reuse the host's existing outbound proxy setting
-        # instead of persisting a per-account proxy URL alongside OAuth data.
-        return config.get_proxy_settings()
+        # redacted metadata. Reuse the host's outbound proxy selection, but
+        # resolve symbolic values such as ``group:01`` before passing them to
+        # httpx, which only accepts concrete HTTP/SOCKS proxy URLs.
+        from services.proxy_service import proxy_settings
+
+        profile = proxy_settings.get_profile(proxy=config.get_proxy_settings(), upstream=True)
+        return _clean_text(profile.proxy_url) or "direct"
 
     async def _refresh_lock(self, account_id: str) -> asyncio.Lock:
         async with self._refresh_locks_guard:

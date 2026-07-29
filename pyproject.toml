@@ -15,6 +15,7 @@ dependencies = [
     "fastapi>=0.136.0",
     "greenlet>=3.3.1",
     "httpx>=0.28.1",
+    "socksio>=1.0.0",
     "idna>=3.15",
     "loguru>=0.7.3",
     "orjson>=3.11.4",

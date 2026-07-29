@@ -56,6 +56,16 @@ class BrowserKwargsTest(unittest.TestCase):
 
         self.assertEqual(kwargs["proxy"], "http://10.0.0.8:8080")
 
+    def test_explicit_direct_disables_environment_proxy_fallback(self):
+        with patch.dict(
+            os.environ,
+            {"TURNSTILE_PROXY": "http://proxy.example.test:8080"},
+            clear=False,
+        ):
+            kwargs = browser_kwargs("TURNSTILE", "direct")
+
+        self.assertNotIn("proxy", kwargs)
+
     def test_playwright_uses_supported_socks5_scheme_for_socks5h_proxy(self):
         kwargs = browser_kwargs(
             "XAI",
@@ -66,6 +76,32 @@ class BrowserKwargsTest(unittest.TestCase):
             kwargs["proxy"],
             "socks5://proxy-user:proxy-password@proxy.example.test:5000",
         )
+
+    def test_xai_proxy_inherits_turnstile_geoip_setting(self):
+        with patch.dict(
+            os.environ,
+            {"TURNSTILE_GEOIP": "1"},
+            clear=True,
+        ):
+            kwargs = browser_kwargs("XAI", "http://proxy.example.test:8080")
+
+        self.assertTrue(kwargs["geoip"])
+
+    def test_xai_proxy_enables_geoip_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            kwargs = browser_kwargs("XAI", "http://proxy.example.test:8080")
+
+        self.assertTrue(kwargs["geoip"])
+
+    def test_xai_geoip_override_can_disable_inherited_setting(self):
+        with patch.dict(
+            os.environ,
+            {"TURNSTILE_GEOIP": "1", "XAI_GEOIP": "0"},
+            clear=True,
+        ):
+            kwargs = browser_kwargs("XAI", "http://proxy.example.test:8080")
+
+        self.assertNotIn("geoip", kwargs)
 
 
 if __name__ == "__main__":

@@ -47,8 +47,15 @@ class XaiBrowserBridgeTest(unittest.TestCase):
         self.assertEqual(calls[2][1]["session_id"], "xai-session")
         self.assertEqual(calls[0][2]["Authorization"], "Bearer solver-key")
 
-    def test_signup_keeps_legacy_metadata_in_transport_contract(self) -> None:
-        bridge = XaiBrowserBridge({"api_base": "http://127.0.0.1:8877"})
+    def test_signup_keeps_metadata_and_turnstile_limits_in_transport_contract(self) -> None:
+        bridge = XaiBrowserBridge(
+            {
+                "api_base": "http://127.0.0.1:8877",
+                "captcha_timeout": 180,
+                "local_attempt_timeout": 45,
+                "local_max_attempts": 3,
+            }
+        )
         bridge.session_id = "xai-session"
         calls: list[tuple[str, dict]] = []
 
@@ -74,6 +81,9 @@ class XaiBrowserBridgeTest(unittest.TestCase):
         self.assertEqual(calls[0][1]["session_id"], "xai-session")
         self.assertEqual(calls[0][1]["action_id"], "legacy-action-id")
         self.assertEqual(calls[0][1]["next_router_state_tree"], "legacy-router-state")
+        self.assertEqual(calls[0][1]["turnstile_timeout_s"], 180)
+        self.assertEqual(calls[0][1]["turnstile_attempt_timeout_s"], 45)
+        self.assertEqual(calls[0][1]["turnstile_max_attempts"], 3)
 
 
 if __name__ == "__main__":

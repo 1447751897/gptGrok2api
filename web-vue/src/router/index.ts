@@ -62,6 +62,12 @@ const router = createRouter({
           meta: { adminOnly: true },
         },
         {
+          path: 'email-assistant',
+          name: 'email-assistant',
+          component: () => import('@/views/EmailAssistant.vue'),
+          meta: { adminOnly: true },
+        },
+        {
           path: 'logs',
           name: 'logs',
           component: () => import('@/views/Logs.vue'),

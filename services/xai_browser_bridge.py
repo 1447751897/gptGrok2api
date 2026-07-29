@@ -5,6 +5,14 @@ from typing import Any
 from curl_cffi import requests
 
 
+def _bounded_int(value: object, default: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(minimum, min(maximum, parsed))
+
+
 class XaiBrowserBridgeError(RuntimeError):
     def __init__(self, message: str, *, stage: str = "browser", retryable: bool = False):
         super().__init__(message)
@@ -122,6 +130,15 @@ class XaiBrowserBridge:
                 turnstile_token=str(turnstile_token),
                 action_id=str(action_id),
                 next_router_state_tree=str(next_router_state_tree),
+                turnstile_timeout_s=_bounded_int(
+                    self.config.get("captcha_timeout"), 180, 10, 900
+                ),
+                turnstile_attempt_timeout_s=_bounded_int(
+                    self.config.get("local_attempt_timeout"), 45, 15, 120
+                ),
+                turnstile_max_attempts=_bounded_int(
+                    self.config.get("local_max_attempts"), 3, 1, 5
+                ),
             ),
             timeout=self.flow_timeout,
         )

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +29,11 @@ class XaiBrowserFlowError(RuntimeError):
         super().__init__(message)
         self.stage = str(stage or "browser")
         self.retryable = bool(retryable)
+
+    def attach_debug_screenshot(self, path: str) -> None:
+        screenshot = str(path or "").strip()
+        if screenshot and screenshot not in str(self):
+            self.args = (f"{self}（debug_screenshot={screenshot}）",)
 
 
 @dataclass
@@ -125,6 +132,7 @@ async def start_session(*, signup_url: str, proxy: str = "", timeout_s: float = 
     browser = await cloakbrowser.launch_async(**kwargs)
     try:
         page = await browser.new_page()
+        await _install_turnstile_callback_capture(page)
         await page.goto(
             safe_signup_url,
             wait_until="domcontentloaded",
@@ -147,6 +155,17 @@ async def _pause(page: Any, milliseconds: int) -> None:
         await asyncio.sleep(milliseconds / 1000)
 
 
+async def _capture_debug_screenshot(page: Any, prefix: str, session_id: str) -> str:
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(prefix or "xai")).strip("-") or "xai"
+    safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(session_id or "session")).strip("-") or "session"
+    path = Path(tempfile.gettempdir()) / f"{safe_prefix}-{safe_session}.png"
+    try:
+        await page.screenshot(path=str(path), full_page=True)
+    except Exception:
+        return ""
+    return str(path)
+
+
 async def _body_text(page: Any) -> str:
     try:
         return str(await page.locator("body").inner_text(timeout=3_000) or "")
@@ -165,6 +184,21 @@ async def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
                     return candidate
         except Exception:
             continue
+    return None
+
+
+async def _wait_for_first_visible(
+    page: Any,
+    selectors: tuple[str, ...],
+    *,
+    timeout_s: float = 5,
+) -> Any | None:
+    deadline = asyncio.get_running_loop().time() + max(0.1, float(timeout_s))
+    while asyncio.get_running_loop().time() < deadline:
+        field = await _first_visible(page, selectors)
+        if field is not None:
+            return field
+        await _pause(page, 150)
     return None
 
 
@@ -207,7 +241,11 @@ async def _wait_for_email_verification(page: Any, timeout_s: float = 30) -> None
     deadline = asyncio.get_running_loop().time() + timeout_s
     while asyncio.get_running_loop().time() < deadline:
         body = await _body_text(page)
-        if re.search(r"验证您的邮箱|验证码|Verify your email|verification code", body, re.I):
+        if re.search(
+            r"验证您的邮箱|验证码|Verify your email|verification code|メール.*確認|確認コード|認証コード",
+            body,
+            re.I,
+        ):
             return
         if await _first_visible(
             page,
@@ -224,22 +262,40 @@ async def send_email(session_id: str, email: str) -> dict[str, Any]:
     current = await _session(session_id)
     async with current.lock:
         page = current.page
-        await _click_any(page, ("全部拒绝", "接受全部", "Reject all", "Accept all"))
-        email_field = await _first_visible(
+        await _click_any(
             page,
-            ('input[type="email"]', 'input[name="email"]', 'input[autocomplete="email"]'),
+            ("全部拒绝", "接受全部", "Reject all", "Accept all", "すべて拒否", "すべて許可"),
         )
+        email_selectors = (
+            'input[type="email"]',
+            'input[name="email"]',
+            'input[autocomplete="email"]',
+        )
+        email_field = await _first_visible(page, email_selectors)
         if email_field is None:
-            if not await _click_any(page, ("使用邮箱注册", "Sign up with email")):
-                raise XaiBrowserFlowError("未找到“使用邮箱注册”按钮", stage="send_email")
-            email_field = await _first_visible(
-                page,
-                ('input[type="email"]', 'input[name="email"]', 'input[autocomplete="email"]'),
-            )
-        if email_field is None:
-            raise XaiBrowserFlowError("未找到注册邮箱输入框", stage="send_email")
+            email_button_names = ("使用邮箱注册", "Sign up with email", "メールで登録")
+            # The controls can become visible before Next/React finishes hydration.
+            # A click may therefore report success without opening the form. Retry
+            # until the email input is actually present instead of trusting click().
+            for _attempt in range(3):
+                if await _click_any(page, email_button_names):
+                    email_field = await _wait_for_first_visible(page, email_selectors, timeout_s=3)
+                    if email_field is not None:
+                        break
+                await _pause(page, 500)
+            if email_field is None:
+                language = str(await page.get_attribute("html", "lang") or "").strip()
+                buttons = await page.locator('button, [role="button"]').all_inner_texts()
+                visible_buttons = [re.sub(r"\s+", " ", str(item)).strip() for item in buttons if str(item).strip()]
+                raise XaiBrowserFlowError(
+                    "未能打开邮箱注册表单"
+                    f"（url={page.url}, lang={language or 'unknown'}, "
+                    f"buttons={visible_buttons[:8]}）",
+                    stage="send_email",
+                    retryable=True,
+                )
         await email_field.fill(str(email).strip())
-        if not await _click_submit(page, ("注册", "继续", "Sign up", "Continue")):
+        if not await _click_submit(page, ("注册", "继续", "Sign up", "Continue", "登録", "続行")):
             raise XaiBrowserFlowError("未找到邮箱注册提交按钮", stage="send_email")
         await _wait_for_email_verification(page)
         return {"ok": True, "grpc_status": "0", "url": page.url}
@@ -295,7 +351,15 @@ async def _wait_for_profile_form(page: Any, timeout_s: float = 30) -> None:
 
 async def _confirm_email_submission_if_needed(page: Any) -> bool:
     profile_selectors = ('input[name="givenName"]', 'input[autocomplete="given-name"]')
-    confirm_names = ("确认邮箱", "验证邮箱", "Confirm email", "Verify email")
+    confirm_names = (
+        "确认邮箱",
+        "验证邮箱",
+        "Confirm email",
+        "Verify email",
+        "メールを確認",
+        "メールアドレスを確認",
+        "確認",
+    )
     for attempt in range(20):
         if await _first_visible(page, profile_selectors):
             return False
@@ -315,57 +379,235 @@ async def verify_email(session_id: str, email: str, code: str) -> dict[str, Any]
         await _confirm_email_submission_if_needed(page)
         try:
             await _wait_for_profile_form(page)
-        except Exception:
-            try:
-                await page.screenshot(path=f"/tmp/xai-verify-{current.session_id}.png", full_page=True)
-            except Exception:
-                pass
+        except Exception as error:
+            screenshot = await _capture_debug_screenshot(page, "xai-verify", current.session_id)
+            if isinstance(error, XaiBrowserFlowError):
+                error.attach_debug_screenshot(screenshot)
             raise
         return {"ok": True, "grpc_status": "0", "url": page.url}
+
+
+async def _install_turnstile_callback_capture(page: Any) -> None:
+    """Capture callbacks registered by the real xAI Turnstile widget."""
+    script = """() => {
+      if (window.__captchaSolverTurnstileCaptureInstalled) return;
+      window.__captchaSolverTurnstileCaptureInstalled = true;
+      const callbacks = window.__captchaSolverTurnstileCallbacks ||= [];
+      let currentApi = window.turnstile;
+      const wrap = api => {
+        if (!api?.render || api.render.__captchaSolverWrapped) return Boolean(api?.render);
+        const original = api.render.bind(api);
+        const wrapped = (container, options = {}) => {
+          const callback = typeof options.callback === 'function' ? options.callback : null;
+          if (callback && !callbacks.includes(callback)) callbacks.push(callback);
+          return original(container, options);
+        };
+        wrapped.__captchaSolverWrapped = true;
+        api.render = wrapped;
+        return true;
+      };
+      wrap(currentApi);
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'turnstile');
+      if (!descriptor || descriptor.configurable) {
+        Object.defineProperty(window, 'turnstile', {
+          configurable: true,
+          enumerable: true,
+          get: () => currentApi,
+          set: value => {
+            currentApi = value;
+            wrap(value);
+          },
+        });
+      }
+      // Keep watching for late render assignment or API replacement. The xAI
+      // profile/Turnstile step can appear minutes after the initial page load.
+      setInterval(() => wrap(window.turnstile), 50);
+    }"""
+    try:
+        await page.add_init_script(script=script)
+    except TypeError:
+        await page.add_init_script(script)
 
 
 async def _inject_turnstile_token(page: Any, token: str) -> bool:
     if not token:
         return False
+    result = await page.evaluate(
+        """token => {
+          const fields = [...document.querySelectorAll(
+            'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], input[name="g-recaptcha-response"]'
+          )];
+          if (!fields.length) {
+            const field = document.createElement('input');
+            field.type = 'hidden';
+            field.name = 'cf-turnstile-response';
+            (document.querySelector('form') || document.body).appendChild(field);
+            fields.push(field);
+          }
+          for (const field of fields) {
+            const proto = field instanceof HTMLTextAreaElement
+              ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            if (setter) setter.call(field, token); else field.value = token;
+            field.setAttribute('value', token);
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+          }
+          window.__captchaSolverTurnstileToken = token;
+          const callbacks = Array.from(window.__captchaSolverTurnstileCallbacks || []);
+          for (const element of document.querySelectorAll('[data-callback]')) {
+            const callbackName = String(element.getAttribute('data-callback') || '').trim();
+            if (!callbackName) continue;
+            const callback = callbackName.split('.').reduce((value, key) => value?.[key], window);
+            if (typeof callback === 'function' && !callbacks.includes(callback)) callbacks.push(callback);
+          }
+          let callbackCount = 0;
+          for (const callback of callbacks) {
+            try {
+              callback(token);
+              callbackCount += 1;
+            } catch (_) {}
+          }
+          window.dispatchEvent(new CustomEvent('captcha-solver-turnstile-token', {detail: token}));
+          return {fields: fields.length, callbacks: callbackCount};
+        }""",
+        token,
+    )
     return bool(
-        await page.evaluate(
-            """token => {
-              const fields = [...document.querySelectorAll(
-                'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], input[name="g-recaptcha-response"]'
-              )];
-              if (!fields.length) {
-                const field = document.createElement('input');
-                field.type = 'hidden';
-                field.name = 'cf-turnstile-response';
-                (document.querySelector('form') || document.body).appendChild(field);
-                fields.push(field);
-              }
-              for (const field of fields) {
-                const proto = field instanceof HTMLTextAreaElement
-                  ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                if (setter) setter.call(field, token); else field.value = token;
-                field.dispatchEvent(new Event('input', {bubbles: true}));
-                field.dispatchEvent(new Event('change', {bubbles: true}));
-              }
-              return fields.length > 0;
-            }""",
-            token,
+        isinstance(result, dict)
+        and (
+            int(result.get("callbacks") or 0) > 0
+            or int(result.get("fields") or 0) > 0
         )
     )
 
 
-async def _solve_turnstile_in_page(page: Any, fallback_token: str, timeout_s: float = 35) -> str:
+async def _turnstile_diagnostics(page: Any) -> dict[str, Any]:
+    from turnstile.solve import _read_turnstile_state, _read_widget_diagnostics
+
+    state = await _read_widget_diagnostics(page)
+    token, error = await _read_turnstile_state(page)
+    codes = set(re.findall(r"\b[1-6]\d{5}\b", str(error or "")))
+    frame_paths: list[str] = []
+    for frame in getattr(page, "frames", []) or []:
+        frame_url = str(getattr(frame, "url", "") or "")
+        if "challenges.cloudflare.com" not in frame_url:
+            continue
+        codes.update(re.findall(r"\b[1-6]\d{5}\b", frame_url))
+        parsed = urlparse(frame_url)
+        frame_paths.append(f"{parsed.hostname or ''}{parsed.path or '/'}")
+        try:
+            body = str(await frame.locator("body").inner_text(timeout=750) or "")
+        except Exception:
+            body = ""
+        codes.update(re.findall(r"\b[1-6]\d{5}\b", body))
+
+    result = dict(state or {})
+    result["token_length"] = len(token)
+    result["error"] = error
+    result["error_codes"] = sorted(codes)
+    result["frame_paths"] = frame_paths[:4]
+    return result
+
+
+async def _reset_turnstile(page: Any) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                  for (const field of document.querySelectorAll('[name="cf-turnstile-response"]')) {
+                    field.value = '';
+                    field.setAttribute('value', '');
+                  }
+                  window.__captchaSolverTurnstileToken = '';
+                  window.__captchaSolverTurnstileError = '';
+                  if (!window.turnstile?.reset) return false;
+                  window.turnstile.reset();
+                  return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def _format_turnstile_diagnostics(state: dict[str, Any]) -> str:
+    return ", ".join(
+        (
+            f"frames={int(state.get('frame_count') or 0)}",
+            f"visible={int(state.get('visible_frames') or 0)}",
+            f"responses={int(state.get('response_fields') or 0)}",
+        )
+    )
+
+
+async def _solve_turnstile_in_page(
+    page: Any,
+    fallback_token: str,
+    timeout_s: float = 180,
+    attempt_timeout_s: float = 45,
+    max_attempts: int = 3,
+) -> str:
     from turnstile.solve import _wait_for_turnstile_token
 
-    deadline = time.monotonic() + max(5.0, float(timeout_s))
-    token, clicks, error = await _wait_for_turnstile_token(page, deadline)
-    if token:
-        return token
-    if fallback_token and await _inject_turnstile_token(page, fallback_token):
-        return fallback_token
+    total_timeout = max(5.0, min(900.0, float(timeout_s)))
+    attempt_timeout = max(5.0, min(120.0, float(attempt_timeout_s)))
+    attempts_limit = max(1, min(5, int(max_attempts)))
+    overall_deadline = time.monotonic() + total_timeout
+    attempts = 0
+    total_clicks = 0
+    last_error = "token-timeout"
+    last_diagnostics: dict[str, Any] = {}
+
+    # An external provider already produced this token. Inject it immediately;
+    # waiting for the local browser to click first would ignore the selected
+    # provider and can consume most of the registration timeout.
+    if fallback_token:
+        # The xAI widget is mounted late, after email verification/profile fields.
+        # Wait for its real callback to be registered; writing only the hidden
+        # response field does not update the page's React state.
+        callback_deadline = min(overall_deadline, time.monotonic() + min(15.0, total_timeout))
+        while time.monotonic() < callback_deadline:
+            if await _inject_turnstile_token(page, fallback_token):
+                return fallback_token
+            await _pause(page, 150)
+        diagnostics = await _turnstile_diagnostics(page)
+        raise XaiBrowserFlowError(
+            "云端 Turnstile token 已返回，但未捕获到注册页 callback（"
+            f"{_format_turnstile_diagnostics(diagnostics)}）",
+            stage="turnstile",
+            retryable=True,
+        )
+
+    for attempt in range(1, attempts_limit + 1):
+        remaining = overall_deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        attempts = attempt
+        deadline = min(overall_deadline, time.monotonic() + min(attempt_timeout, remaining))
+        token, clicks, error = await _wait_for_turnstile_token(page, deadline)
+        total_clicks += clicks
+        if token:
+            return token
+        if fallback_token and await _inject_turnstile_token(page, fallback_token):
+            return fallback_token
+
+        last_diagnostics = await _turnstile_diagnostics(page)
+        detected_codes = list(last_diagnostics.get("error_codes") or [])
+        last_error = str(error or last_diagnostics.get("error") or "").strip()
+        if not last_error and detected_codes:
+            last_error = str(detected_codes[0])
+        if not last_error:
+            last_error = "token-timeout"
+
+        if attempt < attempts_limit and time.monotonic() < overall_deadline:
+            await _reset_turnstile(page)
+            await _pause(page, 1_000)
+
     raise XaiBrowserFlowError(
-        f"同一注册浏览器未完成 Turnstile（clicks={clicks}, error={error or 'none'}）",
+        "同一注册浏览器未完成 Turnstile（"
+        f"attempts={attempts}, clicks={total_clicks}, error={last_error}, "
+        f"{_format_turnstile_diagnostics(last_diagnostics)}）",
         stage="turnstile",
         retryable=True,
     )
@@ -376,9 +618,9 @@ async def _signup_succeeded(page: Any) -> bool:
     body = await _body_text(page)
     if parsed.path.startswith("/account") and "/sign-" not in parsed.path:
         return True
-    return bool(re.search(r"管理您的账户|欢迎|Manage your account|Welcome", body, re.I)) and not bool(
-        re.search(r"完成注册|Complete your sign up", body, re.I)
-    )
+    return bool(
+        re.search(r"管理您的账户|欢迎|Manage your account|Welcome|アカウント管理|ようこそ", body, re.I)
+    ) and not bool(re.search(r"完成注册|Complete your sign up|登録を完了", body, re.I))
 
 
 async def _form_diagnostics(page: Any) -> str:
@@ -414,6 +656,8 @@ async def _wait_for_signup_success(
     turnstile_token: str,
     profile: tuple[str, str, str],
     timeout_s: float = 60,
+    *,
+    turnstile_attempt_timeout_s: float = 45,
 ) -> None:
     deadline = asyncio.get_running_loop().time() + timeout_s
     retry_at = {12, 28, 44}
@@ -423,17 +667,36 @@ async def _wait_for_signup_success(
         if await _signup_succeeded(page):
             return
         last_body = await _body_text(page)
-        if re.search(r"邮箱.*已被使用|账户.*已存在|already exists|already in use", last_body, re.I):
+        if re.search(
+            r"邮箱.*已被使用|账户.*已存在|already exists|already in use|メール.*使用.*済み|アカウント.*存在",
+            last_body,
+            re.I,
+        ):
             raise XaiBrowserFlowError(last_body[:300], stage="create_account")
-        if iteration in retry_at and re.search(r"完成注册|Complete your sign up", last_body, re.I):
+        if iteration in retry_at and re.search(
+            r"完成注册|Complete your sign up|登録を完了",
+            last_body,
+            re.I,
+        ):
             given_name, family_name, password = profile
             await _fill_first(page, ('input[name="givenName"]',), given_name)
             await _fill_first(page, ('input[name="familyName"]',), family_name)
             await _fill_first(page, ('input[name="password"]', 'input[type="password"]'), password)
             await _set_native_input_value(page, 'input[name="password"]', password)
-            await _solve_turnstile_in_page(page, turnstile_token, timeout_s=20)
+            remaining = max(5.0, deadline - asyncio.get_running_loop().time())
+            retry_timeout = min(max(5.0, float(turnstile_attempt_timeout_s)), remaining)
+            await _solve_turnstile_in_page(
+                page,
+                turnstile_token,
+                timeout_s=retry_timeout,
+                attempt_timeout_s=retry_timeout,
+                max_attempts=1,
+            )
             await _pause(page, 400)
-            await _click_submit(page, ("完成注册", "创建账户", "继续", "Complete sign up", "Create account", "Continue"))
+            await _click_submit(
+                page,
+                ("完成注册", "创建账户", "继续", "Complete sign up", "Create account", "Continue", "登録を完了", "アカウントを作成", "続行"),
+            )
         iteration += 1
         await _pause(page, 750)
     detail = re.sub(r"\s+", " ", last_body).strip()[:240]
@@ -456,35 +719,52 @@ async def signup(
     turnstile_token: str,
     action_id: str,
     next_router_state_tree: str,
+    turnstile_timeout_s: float = 180,
+    turnstile_attempt_timeout_s: float = 45,
+    turnstile_max_attempts: int = 3,
 ) -> dict[str, Any]:
     current = await _session(session_id)
     async with current.lock:
         del email, code, action_id, next_router_state_tree
         page = current.page
-        fields = (
-            (("input[name=\"givenName\"]", 'input[autocomplete="given-name"]'), given_name, "名字"),
-            (("input[name=\"familyName\"]", 'input[autocomplete="family-name"]'), family_name, "姓氏"),
-            (("input[name=\"password\"]", 'input[type="password"]', 'input[autocomplete="new-password"]'), password, "密码"),
-        )
-        for selectors, value, label in fields:
-            if not await _fill_first(page, selectors, value):
-                raise XaiBrowserFlowError(f"未找到{label}输入框", stage="create_account")
-        await _set_native_input_value(page, 'input[name="password"]', password)
-        await _pause(page, 1_000)
-        await _solve_turnstile_in_page(page, turnstile_token)
-        await _pause(page, 500)
-        if not await _click_submit(
-            page,
-            ("完成注册", "创建账户", "继续", "提交", "Complete sign up", "Create account", "Continue", "Submit"),
-        ):
-            raise XaiBrowserFlowError("未找到“完成注册”按钮", stage="create_account")
         try:
-            await _wait_for_signup_success(page, turnstile_token, (given_name, family_name, password))
-        except Exception:
-            try:
-                await page.screenshot(path=f"/tmp/xai-signup-{current.session_id}.png", full_page=True)
-            except Exception:
-                pass
+            fields = (
+                (("input[name=\"givenName\"]", 'input[autocomplete="given-name"]'), given_name, "名字"),
+                (("input[name=\"familyName\"]", 'input[autocomplete="family-name"]'), family_name, "姓氏"),
+                (("input[name=\"password\"]", 'input[type="password"]', 'input[autocomplete="new-password"]'), password, "密码"),
+            )
+            for selectors, value, label in fields:
+                if not await _fill_first(page, selectors, value):
+                    raise XaiBrowserFlowError(f"未找到{label}输入框", stage="create_account")
+            await _set_native_input_value(page, 'input[name="password"]', password)
+            await _pause(page, 1_000)
+            await _solve_turnstile_in_page(
+                page,
+                turnstile_token,
+                timeout_s=turnstile_timeout_s,
+                attempt_timeout_s=turnstile_attempt_timeout_s,
+                max_attempts=turnstile_max_attempts,
+            )
+            await _pause(page, 500)
+            if not await _click_submit(
+                page,
+                (
+                    "完成注册", "创建账户", "继续", "提交",
+                    "Complete sign up", "Create account", "Continue", "Submit",
+                    "登録を完了", "アカウントを作成", "続行", "送信",
+                ),
+            ):
+                raise XaiBrowserFlowError("未找到“完成注册”按钮", stage="create_account")
+            await _wait_for_signup_success(
+                page,
+                turnstile_token,
+                (given_name, family_name, password),
+                turnstile_attempt_timeout_s=turnstile_attempt_timeout_s,
+            )
+        except Exception as error:
+            screenshot = await _capture_debug_screenshot(page, "xai-signup", current.session_id)
+            if isinstance(error, XaiBrowserFlowError):
+                error.attach_debug_screenshot(screenshot)
             raise
         cookies = await _cookie_snapshot(page)
         sso = _cookie_value(cookies, "sso", "sso-rw")

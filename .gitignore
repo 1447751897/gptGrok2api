@@ -58,3 +58,11 @@ scripts/test_*.py
 scripts/probe_*.py
 scripts/pix_browser_capture.py
 /web/
+
+# Local NewMax conversation attachments and diagnostic artifacts
+/conversations/
+/config.json.bak
+/NUL
+/captcha-solver/test_geoip.py
+/captcha-solver/tz.py
+/docs/operations/

@@ -180,6 +180,12 @@ def _random_name() -> tuple[str, str]:
     return secrets.choice(first_names), secrets.choice(last_names)
 
 
+def _security_progress_message(email: str, turnstile_token: str) -> str:
+    if str(turnstile_token or "").strip():
+        return f"安全校验完成，正在创建账号：{email}"
+    return f"正在同一注册浏览器完成安全校验并创建账号：{email}"
+
+
 def _max_mail_retries(grok_config: dict[str, Any]) -> int:
     value = grok_config.get("max_mail_retries", grok_config.get("max_mail_retry", 3))
     try:
@@ -329,7 +335,7 @@ def _register_once(
             "status": "submitting",
         }
         _persist_account_snapshot(draft)
-        step(index, f"安全校验完成，正在创建账号：{email}")
+        step(index, _security_progress_message(email, turnstile_token))
         try:
             account = client.create_user_and_session(
                 email=email,

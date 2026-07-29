@@ -596,7 +596,7 @@ const thirdPartyApps = ref<Settings['third_party_apps'] | null>(null)
 const themeMode = ref<ThemeMode>(getStoredThemeMode())
 const isRoutePending = ref(false)
 const pendingRouteTitle = ref('')
-const cachedRouteNames = ['Studio', 'Accounts', 'Logs', 'Monitor', 'Gallery', 'Proxy', 'Register', 'ICloud', 'Settings']
+const cachedRouteNames = ['Studio', 'Accounts', 'Logs', 'Monitor', 'Gallery', 'Proxy', 'Register', 'ICloud', 'EmailAssistant', 'Settings']
 const cachedRouteMax = cachedRouteNames.length
 const themeOptions: { label: string; value: ThemeMode }[] = [
   { label: '浅色', value: 'light' },
@@ -641,6 +641,11 @@ const menuItems = [
     icon: 'M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9zm8 1.8L6.2 6.1 4.9 6.8 12 10.9l7.1-4.1-1.3-.7L12 9.3zm-6 1.8v4.2l5 2.8v-4.2l-5-2.8zm7 2.8v4.2l5-2.8v-4.2l-5 2.8z',
   },
   {
+    path: '/email-assistant',
+    label: '邮箱助手',
+    icon: 'M4 6h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm0 2v.2l8 5 8-5V8H4zm0 2.7V18h16v-7.3l-8 5-8-5z',
+  },
+  {
     path: '/logs',
     label: '日志管理',
     icon: 'M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h10v2H4v-2z',
@@ -678,6 +683,7 @@ const routeTitleMap: Record<string, string> = {
   proxy: '代理管理',
   register: '注册账号',
   icloud: 'iCloud 邮箱',
+  'email-assistant': '邮箱助手',
   settings: '系统设置',
   debug: '调试中心',
   monitor: '实时监控',
@@ -856,6 +862,7 @@ const routeViewLoaders: Record<string, () => Promise<unknown>> = {
   '/settings': () => import('@/views/Settings.vue'),
   '/register': () => import('@/views/Register.vue'),
   '/icloud': () => import('@/views/ICloudPrivacyMail.vue'),
+  '/email-assistant': () => import('@/views/EmailAssistant.vue'),
   '/debug': () => import('@/views/DebugCenter.vue'),
   '/studio': () => import('@/views/Studio.vue'),
 }

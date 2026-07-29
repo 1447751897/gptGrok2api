@@ -209,6 +209,32 @@ Real-page checkbox clicked=False
 
 不一定代表最终失败。页面可能自动完成 challenge；继续看最终 HTTP 状态和 `solved` 字段。
 
+### 4.5.1 如何判断住宅代理是否足够干净
+
+代理商标注的“住宅”“原生 ISP”只描述销售分类，不代表 Cloudflare、xAI 或其他目标站会把该 ASN 当作家庭宽带。至少交叉检查以下四组信号：
+
+1. ASN/运营商类型：使用两个以上数据源核对；任一主流数据源标记为 `hosting`、`datacenter` 或云服务商时，按高风险出口处理。
+2. 历史信誉：检查 `proxy`、`vpn`、`abuser`、近期滥用报告和 fraud/risk score。不同数据源结论冲突时，不按“干净住宅”计算。
+3. 浏览器一致性：浏览器出口 IP、国家、语言、时区、DNS 和 WebRTC 应保持一致，不应暴露本机真实出口。
+4. 目标站实测：固定单线程和同一浏览器配置，在 30-60 分钟内采样 5-10 次，记录 `600*`、超时和 token 成功率。目标站结果比通用信誉分更有决定性。
+
+Windows PowerShell 可先查询公开数据：
+
+```powershell
+$ip = "PROXY_EXIT_IP"
+Invoke-RestMethod "https://ipwho.is/$ip"
+Invoke-RestMethod "https://proxycheck.io/v2/$ip?vpn=1&asn=1&risk=1"
+Invoke-RestMethod "https://api.ipapi.is/?q=$ip"
+```
+
+本项目建议的操作阈值：
+
+- 候选干净住宅：ASN 明确为 ISP/mobile，未标记 hosting/datacenter/abuser，risk 低于 25，且目标站 token 成功至少 8/10。
+- 结果混合：任一数据源标记 hosting/datacenter，或目标站出现两次以上 `600*`；先换节点做 A/B 对照。
+- 高风险：risk 高于 50、存在近期滥用记录、DNS/WebRTC 泄漏，或目标站连续返回 `600*`。
+
+这些阈值用于运行排障，不是代理商质量认证。测试时保持浏览器版本、并发、语言和 GEOIP 设置不变，只更换代理节点，才能把 IP 信誉与自动化指纹问题分开。
+
 ### 4.6 私网/fake-IP 被 SSRF 防护拦截
 
 日志：

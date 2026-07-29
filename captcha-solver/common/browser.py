@@ -118,10 +118,17 @@ def browser_kwargs(prefix: str, proxy: str = None) -> dict:
     if not headless and os.getenv(f"{prefix}_HIDE_WINDOW") == "1":
         kw["args"] = ["--window-position=-32000,-32000", "--window-size=1280,900"]
         kw["_suppress_maximize"] = True
-    configured_proxy = str(proxy or os.getenv(f"{prefix}_PROXY") or "").strip()
+    requested_proxy = str(proxy or "").strip()
+    explicit_direct = requested_proxy.lower() == "direct"
+    configured_proxy = "" if explicit_direct else str(
+        requested_proxy or os.getenv(f"{prefix}_PROXY") or ""
+    ).strip()
     if configured_proxy:
         kw["proxy"] = _playwright_proxy_url(configured_proxy)
-    if configured_proxy and os.getenv(f"{prefix}_GEOIP") == "1":
+    geoip_setting = os.getenv(f"{prefix}_GEOIP")
+    if prefix == "XAI" and geoip_setting is None:
+        geoip_setting = os.getenv("TURNSTILE_GEOIP", "1")
+    if configured_proxy and geoip_setting == "1":
         kw["geoip"] = True
     return kw
 

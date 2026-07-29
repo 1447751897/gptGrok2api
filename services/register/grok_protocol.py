@@ -904,7 +904,9 @@ class TurnstileSolver:
                 }
                 if action:
                     payload["action"] = action
-                if proxy and proxy.lower() != "direct":
+                if proxy:
+                    # Preserve explicit direct mode so the solver does not fall back
+                    # to a process-level TURNSTILE_PROXY and change the token's exit IP.
                     payload["proxy"] = proxy
                 if initial_cookies:
                     payload["cookies"] = initial_cookies
@@ -937,11 +939,37 @@ class TurnstileSolver:
             raise GrokProtocolError("Grok 注册缺少 Turnstile API Key", stage="captcha")
         base_url = self._base_url()
         create_path, result_path = self._paths()
+        proxy_url = str(self.config.get("proxy") or "").strip()
+        parsed_proxy = urlparse(proxy_url) if proxy_url and proxy_url.lower() != "direct" else None
+        use_proxy_task = bool(
+            parsed_proxy
+            and parsed_proxy.hostname
+            and parsed_proxy.port
+            and parsed_proxy.scheme.lower() in {"http", "https", "socks4", "socks5", "socks5h"}
+            and self.provider in {"yescaptcha", "2captcha"}
+        )
         task: dict[str, Any] = {
-            "type": "TurnstileTaskProxyless",
+            "type": "TurnstileTask" if use_proxy_task else "TurnstileTaskProxyless",
             "websiteURL": website_url,
             "websiteKey": sitekey,
         }
+        if use_proxy_task and parsed_proxy is not None:
+            proxy_type = parsed_proxy.scheme.lower()
+            if proxy_type == "https":
+                proxy_type = "http"
+            elif proxy_type == "socks5h":
+                proxy_type = "socks5"
+            task.update(
+                {
+                    "proxyType": proxy_type,
+                    "proxyAddress": str(parsed_proxy.hostname),
+                    "proxyPort": int(parsed_proxy.port or 0),
+                }
+            )
+            if parsed_proxy.username is not None:
+                task["proxyLogin"] = unquote(parsed_proxy.username)
+            if parsed_proxy.password is not None:
+                task["proxyPassword"] = unquote(parsed_proxy.password)
         if action:
             task["action"] = action
         created = self._post(f"{base_url}{create_path}", {"clientKey": self.api_key, "task": task})
@@ -1401,9 +1429,10 @@ class GrokProtocolClient:
         return ""
 
     def solve_turnstile(self) -> str:
-        if self._browser_bridge is not None:
-            # The persistent registration browser must solve its own visible widget
-            # so the page's Turnstile callback and React state are updated together.
+        provider = str(self.config.get("provider") or "yescaptcha").strip().lower()
+        if self._browser_bridge is not None and provider == "local":
+            # Local solving must happen in the persistent registration browser so
+            # the visible widget's callback and the page's React state stay in sync.
             return ""
         metadata = self._metadata()
         solver_config = dict(self.config)

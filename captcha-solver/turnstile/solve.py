@@ -416,6 +416,9 @@ async def _human_click_iframe(page, fr) -> bool:
     """
     try:
         el = await fr.frame_element()
+        if not await el.is_visible():
+            return False
+        await el.scroll_into_view_if_needed()
         box = await el.bounding_box()
     except Exception:
         return False

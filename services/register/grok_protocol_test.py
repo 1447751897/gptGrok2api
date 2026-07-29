@@ -800,6 +800,40 @@ class FlightTest(unittest.TestCase):
 
 
 class TurnstileSolverTest(unittest.TestCase):
+    def test_browser_flow_uses_external_provider(self) -> None:
+        client = grok_protocol.GrokProtocolClient(
+            {
+                "signup_flow": "xconsole",
+                "provider": "yescaptcha",
+                "api_key": "secret",
+            }
+        )
+        self.addCleanup(client.close)
+        client._browser_bridge = MagicMock()
+        client.metadata = SimpleNamespace(
+            signup_url="https://accounts.x.ai/sign-up?redirect=grok-com",
+            sitekey="0x4AAAA-test",
+        )
+
+        with patch.object(grok_protocol.TurnstileSolver, "solve", return_value="cloud-token") as solve:
+            token = client.solve_turnstile()
+
+        self.assertEqual(token, "cloud-token")
+        solve.assert_called_once()
+
+    def test_browser_flow_keeps_local_solver_in_same_browser(self) -> None:
+        client = grok_protocol.GrokProtocolClient(
+            {"signup_flow": "xconsole", "provider": "local"}
+        )
+        self.addCleanup(client.close)
+        client._browser_bridge = MagicMock()
+
+        with patch.object(grok_protocol.TurnstileSolver, "solve") as solve:
+            token = client.solve_turnstile()
+
+        self.assertEqual(token, "")
+        solve.assert_not_called()
+
     def test_local_solver_calls_solve_endpoint_without_api_key(self) -> None:
         calls: list[tuple[str, dict, dict]] = []
 
@@ -844,6 +878,23 @@ class TurnstileSolverTest(unittest.TestCase):
         self.assertEqual(calls[0][1]["cookies"][0]["value"], "protocol-cookie")
         self.assertEqual(solver.last_solution["user_agent"], "Solver Browser UA")
         self.assertNotIn("Authorization", calls[0][2])
+
+    def test_local_solver_preserves_explicit_direct_proxy(self) -> None:
+        calls: list[dict] = []
+
+        def transport(_url: str, payload: dict, _headers: dict) -> dict:
+            calls.append(payload)
+            return {"solved": True, "token": "local-turnstile-token"}
+
+        solver = grok_protocol.TurnstileSolver(
+            {"provider": "local", "proxy": "direct"},
+            transport=transport,
+        )
+        self.addCleanup(solver.close)
+
+        solver.solve(website_url="https://accounts.x.ai/sign-up", sitekey="0x-test")
+
+        self.assertEqual(calls[0]["proxy"], "direct")
 
     def test_protocol_adopts_solver_cookies_and_browser_headers(self) -> None:
         client = grok_protocol.GrokProtocolClient({"signup_flow": "xconsole"})
@@ -949,6 +1000,44 @@ class TurnstileSolverTest(unittest.TestCase):
 
         self.assertEqual(calls[0]["timeout_s"], 10)
         self.assertEqual(calls[0]["queue_timeout_s"], 9)
+
+    def test_yescaptcha_uses_registration_proxy_for_task(self) -> None:
+        calls: list[tuple[str, dict, dict]] = []
+        responses = iter(
+            [
+                {"errorId": 0, "taskId": "task-proxy"},
+                {"errorId": 0, "status": "ready", "solution": {"token": "proxy-token"}},
+            ]
+        )
+
+        def transport(url: str, payload: dict, headers: dict) -> dict:
+            calls.append((url, payload, headers))
+            return next(responses)
+
+        solver = grok_protocol.TurnstileSolver(
+            {
+                "provider": "yescaptcha",
+                "api_key": "secret",
+                "proxy": "http://user%40group:pass%3Aword@proxy.example.test:3000",
+                "captcha_poll_interval": 0.2,
+            },
+            transport=transport,
+        )
+        self.addCleanup(solver.close)
+        with patch.object(grok_protocol.time, "sleep", return_value=None):
+            token = solver.solve(
+                website_url="https://accounts.x.ai/sign-up?redirect=grok-com",
+                sitekey="0x4AAAA-test",
+            )
+
+        self.assertEqual(token, "proxy-token")
+        task = calls[0][1]["task"]
+        self.assertEqual(task["type"], "TurnstileTask")
+        self.assertEqual(task["proxyType"], "http")
+        self.assertEqual(task["proxyAddress"], "proxy.example.test")
+        self.assertEqual(task["proxyPort"], 3000)
+        self.assertEqual(task["proxyLogin"], "user@group")
+        self.assertEqual(task["proxyPassword"], "pass:word")
 
     def test_yescaptcha_json_task_flow(self) -> None:
         calls: list[tuple[str, dict, dict]] = []
@@ -1066,6 +1155,16 @@ class GrokWorkerTest(unittest.TestCase):
         self.assertEqual(
             grok_register._task_scoped_proxy(proxy, session_id="task0001"),
             proxy,
+        )
+
+    def test_security_progress_message_waits_for_same_browser_token(self) -> None:
+        self.assertEqual(
+            grok_register._security_progress_message("person@example.com", ""),
+            "正在同一注册浏览器完成安全校验并创建账号：person@example.com",
+        )
+        self.assertEqual(
+            grok_register._security_progress_message("person@example.com", "token"),
+            "安全校验完成，正在创建账号：person@example.com",
         )
 
     @patch.object(grok_register, "_register_once")

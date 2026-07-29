@@ -1056,7 +1056,8 @@ class CloudflareTempMailProvider(BaseMailProvider):
 
     def __init__(self, entry: dict, conf: dict):
         super().__init__(conf, str(entry.get("provider_ref") or ""))
-        self.api_base = str(entry["api_base"]).rstrip("/")
+        raw_api_base = str(entry["api_base"]).strip().rstrip("/")
+        self.api_base = raw_api_base if "://" in raw_api_base else f"https://{raw_api_base}"
         self.admin_password = str(entry["admin_password"]).strip()
         self.domain = entry.get("domain") or []
         self.label = str(entry.get("label") or "CF临时邮箱").strip()

@@ -677,6 +677,17 @@ class XaiCliOAuthServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved, "socks5h://proxy.example:1080")
         get_profile.assert_called_once_with(proxy="", upstream=True)
 
+    def test_account_probe_resolves_symbolic_proxy_group(self) -> None:
+        profile = SimpleNamespace(proxy_url="http://resolved-proxy.example:8080")
+        with patch("services.xai_cli_oauth_service.config.get_proxy_settings", return_value="group:01"), patch(
+            "services.proxy_service.proxy_settings.get_profile",
+            return_value=profile,
+        ) as get_profile:
+            resolved = self.service._proxy_for({})
+
+        self.assertEqual(resolved, "http://resolved-proxy.example:8080")
+        get_profile.assert_called_once_with(proxy="group:01", upstream=True)
+
     def test_fresh_protocol_account_waits_before_device_code(self) -> None:
         source = {"created_at": "2030-01-01T00:00:00+00:00"}
         created = datetime.fromisoformat(source["created_at"]).timestamp()
