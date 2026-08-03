@@ -47,9 +47,18 @@ export type EmailAssistantImportReport = {
 const base = '/api/email-assistant'
 
 export const emailAssistantApi = {
-  listMailboxes() {
-    return apiClient.get(`${base}/mailboxes`) as Promise<{
+  listMailboxes(params: { page?: number; page_size?: number; search?: string } = {}) {
+    return apiClient.get(`${base}/mailboxes`, {
+      params: {
+        page: params.page ?? 1,
+        page_size: params.page_size ?? 20,
+        search: params.search || undefined,
+      },
+    }) as Promise<{
       total: number
+      page?: number
+      page_size?: number
+      total_pages?: number
       mailboxes: EmailAssistantMailbox[]
       updated_at?: string
     }>

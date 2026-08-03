@@ -231,13 +231,60 @@ def _public_message(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def list_mailboxes() -> dict[str, Any]:
+def _apply_mailbox_filters(
+    items: list[dict[str, Any]],
+    *,
+    search: str = "",
+) -> list[dict[str, Any]]:
+    keyword = (search or "").strip().lower()
+    if not keyword:
+        return items
+    matched: list[dict[str, Any]] = []
+    for item in items:
+        email = str(item.get("email") or "").lower()
+        label = str(item.get("label") or "").lower()
+        if keyword in email or keyword in label:
+            matched.append(item)
+    return matched
+
+
+def list_mailboxes(
+    *,
+    page: int = 1,
+    page_size: int = 0,
+    search: str = "",
+) -> dict[str, Any]:
+    """列出邮箱。page<=0 或 page_size<=0 表示不分页，返回全部（向后兼容）。
+
+    分页模式返回字段: total/page/page_size/total_pages/mailboxes/updated_at
+    不分页模式返回字段: total/mailboxes/updated_at（兼容旧调用方）
+    """
     with _store_lock:
         store = _load_store()
     items = [_public_mailbox(item) for item in store.get("mailboxes") or []]
+    items = _apply_mailbox_filters(items, search=search)
+
+    page = max(1, int(page or 1))
+    page_size = int(page_size or 0)
+    total = len(items)
+
+    if page_size <= 0:
+        return {
+            "total": total,
+            "mailboxes": items,
+            "updated_at": store.get("updated_at") or "",
+        }
+
+    page_size = max(1, min(200, page_size))
+    total_pages = (total + page_size - 1) // page_size
+    start = (page - 1) * page_size
+    end = start + page_size
     return {
-        "total": len(items),
-        "mailboxes": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages if total_pages > 0 else 1,
+        "mailboxes": items[start:end],
         "updated_at": store.get("updated_at") or "",
     }
 

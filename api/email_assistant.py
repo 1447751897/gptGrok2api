@@ -22,9 +22,19 @@ def create_router() -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/email-assistant/mailboxes")
-    async def list_mailboxes(authorization: str | None = Header(default=None)):
+    async def list_mailboxes(
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=20, ge=0, le=200),
+        search: str = Query(default=""),
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
-        return await run_in_threadpool(email_assistant_service.list_mailboxes)
+        return await run_in_threadpool(
+            email_assistant_service.list_mailboxes,
+            page=page,
+            page_size=page_size,
+            search=search,
+        )
 
     @router.post("/api/email-assistant/mailboxes/import")
     async def import_mailboxes(body: ImportMailboxesRequest, authorization: str | None = Header(default=None)):

@@ -20,7 +20,7 @@
       <div class="grid gap-3 sm:grid-cols-3">
         <div class="rounded-lg border border-border bg-muted/20 px-3 py-3">
           <p class="text-xs text-muted-foreground">已导入邮箱</p>
-          <p class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ mailboxes.length }}</p>
+          <p class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ mailboxTotal }}</p>
         </div>
         <div class="rounded-lg border border-border bg-muted/20 px-3 py-3">
           <p class="text-xs text-muted-foreground">当前收件箱</p>
@@ -65,8 +65,18 @@
       <div class="grid gap-5 xl:grid-cols-[minmax(18rem,0.9fr)_minmax(0,1.4fr)]">
         <FormSection title="我的邮箱" density="roomy">
           <template #actions>
-            <span class="text-xs text-muted-foreground">{{ mailboxes.length }} 个</span>
+            <span class="text-xs text-muted-foreground">共 {{ mailboxTotal }} 个</span>
           </template>
+
+          <div class="mb-3 space-y-2">
+            <input
+              v-model="mailboxSearchInput"
+              type="text"
+              class="ui-input w-full text-xs"
+              placeholder="搜索邮箱地址 / 备注"
+              @input="onSearchInput"
+            />
+          </div>
 
           <div v-if="mailboxes.length" class="space-y-2">
             <button
@@ -106,9 +116,32 @@
               </div>
             </button>
           </div>
-          <p v-else class="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
-            还没有邮箱，先点右上角「导入邮箱」。
+          <p v-else-if="!loading" class="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+            <template v-if="mailboxSearch.trim()">没有匹配的邮箱。</template>
+            <template v-else>还没有邮箱，先点右上角「导入邮箱」。</template>
           </p>
+
+          <div v-if="mailboxTotalPages > 1" class="mt-3 flex items-center justify-between gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="mailboxPage <= 1 || loading"
+              @click="changePage(mailboxPage - 1)"
+            >
+              上一页
+            </Button>
+            <span class="text-[11px] text-muted-foreground">
+              第 {{ mailboxPage }} / {{ mailboxTotalPages }} 页
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="mailboxPage >= mailboxTotalPages || loading"
+              @click="changePage(mailboxPage + 1)"
+            >
+              下一页
+            </Button>
+          </div>
         </FormSection>
 
         <FormSection title="收件箱" density="roomy">
@@ -169,6 +202,22 @@
                   {{ message.preview || '无预览' }}
                 </p>
               </button>
+
+              <div v-if="messages.length" class="pt-1 text-center">
+                <p class="text-[11px] text-muted-foreground">
+                  已显示 {{ messages.length }} 封（上限 {{ messageLimit }}）
+                </p>
+                <Button
+                  v-if="messageLimit < 50"
+                  size="xs"
+                  variant="outline"
+                  class="mt-2"
+                  :disabled="messagesLoading"
+                  @click="loadMoreMessages()"
+                >
+                  {{ messagesLoading ? '拉取中...' : '加载更多' }}
+                </Button>
+              </div>
             </div>
           </div>
         </FormSection>
@@ -276,8 +325,16 @@ const showImport = ref(false)
 const replaceOnImport = ref(false)
 const importText = ref('')
 const mailboxes = ref<EmailAssistantMailbox[]>([])
+const mailboxTotal = ref(0)
+const mailboxPage = ref(1)
+const mailboxPageSize = ref(20)
+const mailboxTotalPages = ref(1)
+const mailboxSearch = ref('')
+const mailboxSearchInput = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | null = null
 const selectedId = ref('')
 const messages = ref<EmailAssistantMessage[]>([])
+const messageLimit = ref(20)
 const activeMessageKey = ref('')
 
 const selectedMailbox = computed(() => mailboxes.value.find((item) => item.id === selectedId.value) || null)
@@ -317,12 +374,23 @@ async function refreshMailboxes() {
   loading.value = true
   pageError.value = ''
   try {
-    const response = await emailAssistantApi.listMailboxes()
+    const response = await emailAssistantApi.listMailboxes({
+      page: mailboxPage.value,
+      page_size: mailboxPageSize.value,
+      search: mailboxSearch.value || undefined,
+    })
     mailboxes.value = response.mailboxes || []
+    mailboxTotal.value = response.total ?? mailboxes.value.length
+    mailboxTotalPages.value = response.total_pages ?? 1
+    mailboxPage.value = response.page ?? mailboxPage.value
     if (selectedId.value && !mailboxes.value.some((item) => item.id === selectedId.value)) {
-      selectedId.value = ''
-      messages.value = []
-      activeMessageKey.value = ''
+      // 选中的邮箱可能在别的页：若仍然在 store 中只是不在当前页，保留选中态与收件箱
+      const stillExists = mailboxTotal.value > 0
+      if (!stillExists) {
+        selectedId.value = ''
+        messages.value = []
+        activeMessageKey.value = ''
+      }
     }
   } catch (error: any) {
     pageError.value = error?.message || '加载邮箱列表失败'
@@ -331,15 +399,38 @@ async function refreshMailboxes() {
   }
 }
 
+function onSearchInput() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    if (mailboxSearch.value !== mailboxSearchInput.value) {
+      mailboxSearch.value = mailboxSearchInput.value
+      mailboxPage.value = 1
+      void refreshMailboxes()
+    }
+  }, 350)
+}
+
+async function changePage(page: number) {
+  if (page < 1 || page > mailboxTotalPages.value || page === mailboxPage.value) return
+  mailboxPage.value = page
+  await refreshMailboxes()
+}
+
 async function handleImport() {
   importing.value = true
   importNotice.value = ''
   pageError.value = ''
   try {
     const response = await emailAssistantApi.importMailboxes(importText.value, replaceOnImport.value)
-    mailboxes.value = response.mailboxes || []
     importNotice.value = `导入完成：新增 ${response.imported}，更新 ${response.updated}，当前共 ${response.total}`
     toast.success(importNotice.value)
+    importText.value = ''
+    showImport.value = false
+    // 切回第一页并刷新，让新导入的邮箱显示出来
+    mailboxPage.value = 1
+    mailboxSearch.value = ''
+    mailboxSearchInput.value = ''
+    await refreshMailboxes()
     if (!selectedId.value && mailboxes.value.length) {
       await selectMailbox(mailboxes.value[0].id)
     }
@@ -356,14 +447,18 @@ async function handleDelete(mailboxId: string) {
   deletingId.value = mailboxId
   pageError.value = ''
   try {
-    const response = await emailAssistantApi.deleteMailbox(mailboxId)
-    mailboxes.value = response.mailboxes || []
+    await emailAssistantApi.deleteMailbox(mailboxId)
     if (selectedId.value === mailboxId) {
       selectedId.value = ''
       messages.value = []
       activeMessageKey.value = ''
     }
     toast.success('邮箱已删除')
+    // 删除后若当前页变空，回退一页
+    const remaining = mailboxTotal.value - 1
+    const maxPage = Math.max(1, Math.ceil(remaining / mailboxPageSize.value))
+    if (mailboxPage.value > maxPage) mailboxPage.value = maxPage
+    await refreshMailboxes()
   } catch (error: any) {
     pageError.value = error?.message || '删除失败'
     toast.error(pageError.value)
@@ -375,6 +470,7 @@ async function handleDelete(mailboxId: string) {
 async function selectMailbox(mailboxId: string) {
   selectedId.value = mailboxId
   activeMessageKey.value = ''
+  messageLimit.value = 20
   await loadMessages(mailboxId)
 }
 
@@ -383,7 +479,7 @@ async function loadMessages(mailboxId: string | null | undefined) {
   messagesLoading.value = true
   pageError.value = ''
   try {
-    const response = await emailAssistantApi.fetchMessages(mailboxId, 20)
+    const response = await emailAssistantApi.fetchMessages(mailboxId, messageLimit.value)
     messages.value = response.messages || []
     if (response.mailbox) {
       mailboxes.value = mailboxes.value.map((item) => (item.id === response.mailbox.id ? response.mailbox : item))
@@ -402,6 +498,14 @@ async function loadMessages(mailboxId: string | null | undefined) {
   } finally {
     messagesLoading.value = false
   }
+}
+
+async function loadMoreMessages() {
+  if (!selectedId.value) return
+  const next = Math.min(50, messageLimit.value + 20)
+  if (next === messageLimit.value) return
+  messageLimit.value = next
+  await loadMessages(selectedId.value)
 }
 
 onMounted(() => {
